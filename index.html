@@ -666,7 +666,7 @@
 // 系統版本號：每次改版就換一個新字串（給NN看得懂就好，例如日期）。
 // NN按「同步到雲端」時會把這個版本號一起送上去；其他裝置開啟系統時會拿自己這個版本號跟雲端最新的比對，
 // 不一樣就會跳出頂部橫幅提醒對方重新整理頁面，避免有人一直用到舊版本。
-const APP_VERSION = "2026-08-01-52";
+const APP_VERSION = "2026-08-01-53";
 // 外場／內場是分開運作的兩組崗位（各自選舉、各自評分、互不影響），只是整合進同一個系統方便NN管理。
 // 「開早」「收班」內外場都有，為了避免選舉/評分資料在系統內部用同一個崗位名稱互相撞在一起，
 // 內場的開早/收班在系統內部用「內場開早」「內場收班」這種帶部門字樣的名稱區分（畫面上顯示的也是這個名稱）。
@@ -2537,7 +2537,9 @@ function clearBlockMsg(id){
 // 還沒公布的崗位先保留，讓「尚未公布」的說明可以正常顯示。管理員永遠看得到全部崗位。
 // 個人自評的崗位下拉，只開放這個人自己被標記「已學會」的崗位；管理員例外，永遠看得到全部崗位方便管理/測試。
 function visibleSelfPositions(){
-  if(isAdmin() || !currentUser) return POSITIONS.slice();
+  // 管理員（NN）自己也要填自評：跟一般夥伴一樣，只列出自己所屬／兼跨部門裡「已學會」的崗位，
+  // 不再一律顯示全部。沒學會的崗位到「崗位資格設定」取消勾選即可。
+  if(!currentUser) return POSITIONS.slice();
   return POSITIONS.filter(position => staffInDept(currentUser, positionDept(position)) && isLearned(currentUser, position));
 }
 function renderSfPositionOptions(){
@@ -2546,7 +2548,7 @@ function renderSfPositionOptions(){
   const formCard = document.getElementById("sf-form-card");
   const noDutyMsg = document.getElementById("sf-no-duty-msg");
   const positions = visibleSelfPositions();
-  if(currentUser && !isAdmin() && positions.length === 0){
+  if(currentUser && positions.length === 0){
     if(formCard) formCard.style.display = "none";
     if(noDutyMsg) noDutyMsg.style.display = "block";
     return;
