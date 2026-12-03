@@ -46,9 +46,12 @@
   .item-head .name{font-weight:700;font-size:14.5px;}
   .item-head .weight{font-size:12px;color:var(--accent-dark);background:var(--abg);padding:2px 8px;border-radius:999px;}
   .item-standard{font-size:12.5px;color:var(--muted);margin-bottom:10px;}
-  .score-row{display:flex;align-items:center;gap:12px;}
-  input[type=range]{flex:1;accent-color:var(--accent);}
+  .score-row{display:flex;align-items:center;gap:12px;flex-wrap:wrap;}
+  input[type=range]{flex:1 1 160px;min-width:140px;accent-color:var(--accent);}
   .score-val{width:40px;text-align:center;font-weight:700;font-size:16px;color:var(--accent-dark);}
+  .score-stepper{display:flex;align-items:center;gap:4px;}
+  .score-stepper .step-btn{padding:6px 9px;font-size:13px;min-width:44px;}
+  .score-stepper input.score-num{width:64px;text-align:center;font-weight:700;font-size:16px;color:var(--accent-dark);padding:6px 4px;}
   details{margin-top:8px;font-size:12.5px;color:#5b5142;}
   details summary{cursor:pointer;color:var(--accent-dark);font-weight:600;}
   details .band{margin:4px 0;padding-left:10px;border-left:2px solid var(--line);}
@@ -252,7 +255,7 @@
       <div class="row">
         <div class="field" style="flex:1 1 100%;">
           <label>備註</label>
-          <textarea id="ex-note" placeholder="給這位夥伴的具體建議或觀察"></textarea>
+          <textarea id="ex-note" placeholder="給這位夥伴的具體建議或觀察" oninput="markFormDirty('ex')"></textarea>
         </div>
       </div>
 
@@ -344,7 +347,7 @@
       <div class="row">
         <div class="field" style="flex:1 1 100%;">
           <label>備註 / 目標共識</label>
-          <textarea id="sf-note" placeholder="這個月的心得、遇到的困難、下個月想加強的地方"></textarea>
+          <textarea id="sf-note" placeholder="這個月的心得、遇到的困難、下個月想加強的地方" oninput="markFormDirty('sf')"></textarea>
         </div>
       </div>
 
@@ -663,7 +666,7 @@
 // 系統版本號：每次改版就換一個新字串（給NN看得懂就好，例如日期）。
 // NN按「同步到雲端」時會把這個版本號一起送上去；其他裝置開啟系統時會拿自己這個版本號跟雲端最新的比對，
 // 不一樣就會跳出頂部橫幅提醒對方重新整理頁面，避免有人一直用到舊版本。
-const APP_VERSION = "2026-08-01-51";
+const APP_VERSION = "2026-08-01-52";
 // 外場／內場是分開運作的兩組崗位（各自選舉、各自評分、互不影響），只是整合進同一個系統方便NN管理。
 // 「開早」「收班」內外場都有，為了避免選舉/評分資料在系統內部用同一個崗位名稱互相撞在一起，
 // 內場的開早/收班在系統內部用「內場開早」「內場收班」這種帶部門字樣的名稱區分（畫面上顯示的也是這個名稱）。
@@ -1376,6 +1379,28 @@ function loadHours(){
 function saveHours(h){ localStorage.setItem(HOURS_KEY, JSON.stringify(h)); }
 function hoursKey(period, staff){ return period + "|" + staff; }
 function getHoursRecord(period, staff){ return loadHours()[hoursKey(period, staff)] || null; }
+// 基準時數（正職滿班工時）基本上是固定的，改成全部兼職共用一個數字，在「人事設定」最上面統一填一次即可；
+// 存在同一份工時資料裡，用特殊代號「*|__ALL__」，自動跟著現有的雲端同步走，不用另外改後端。
+// 以前舊月份如果已經替某位夥伴單獨填過基準時數，那個月份、那位夥伴仍然以當時填的為準，歷史結果不會被這次改動影響。
+const GLOBAL_BASELINE_KEY = "*|__ALL__";
+function getGlobalBaseline(){
+  const g = loadHours()[GLOBAL_BASELINE_KEY];
+  return (g && g.baseline) ? g.baseline : null;
+}
+function setGlobalBaseline(value){
+  if(!isAdmin()) return;
+  const h = loadHours();
+  const num = value === "" ? null : Number(value);
+  h[GLOBAL_BASELINE_KEY] = {actual:null, baseline:(num == null || isNaN(num) || num <= 0) ? null : num};
+  saveHours(h);
+  renderPersonnelPanel();
+  renderOverview();
+}
+function getBaseline(period, staff){
+  const rec = getHoursRecord(period, staff);
+  if(rec && rec.baseline) return rec.baseline;
+  return getGlobalBaseline();
+}
 function setHours(period, staff, field, value){
   const h = loadHours();
   const k = hoursKey(period, staff);
@@ -1803,6 +1828,10 @@ function applyCloudSettings(data){
     renderQuarterOverridePanel();
     renderDeadlineAdminCards();
     renderOverview();
+  } else if(currentUser){
+    // 夥伴端：同步到新公布的月份後，「評分總覽」的月份下拉要跟著更新，才查得到歷月分數。
+    populatePeriodOptions();
+    renderOverview();
   }
 }
 
@@ -2105,10 +2134,11 @@ function effectiveBonus(record, grade){
     return {amount: base, ratio:1, complete:true, label:`NT$ ${base}`};
   }
   const hrs = getHoursRecord(record.period, record.staff);
-  if(!hrs || hrs.actual == null || !hrs.baseline){
+  const baseline = getBaseline(record.period, record.staff);
+  if(!hrs || hrs.actual == null || !baseline){
     return {amount:null, complete:false, label:"缺工時資料"};
   }
-  const ratio = Math.min(1, Math.max(0, hrs.actual / hrs.baseline));
+  const ratio = Math.min(1, Math.max(0, hrs.actual / baseline));
   const amount = Math.round(base * ratio * PARTTIME_INTERNAL_FACTOR);
   // 畫面上刻意不顯示百分比或任何拆解算式（不管是給NN還是給夥伴看的地方），
   // 只留最終金額，避免有人拿公開的「加給對照表」基數反推出這個係數。
@@ -2156,7 +2186,8 @@ function renderPersonnelPanel(){
     const rows = names.map(name=>{
       const isPT = isPartTime(name);
       const hrs = getHoursRecord(period, name) || {actual:null, baseline:null};
-      const ratio = (isPT && hrs.actual != null && hrs.baseline) ? Math.min(1, Math.max(0, hrs.actual/hrs.baseline)) : null;
+      const baseline = getBaseline(period, name);
+      const ratio = (isPT && hrs.actual != null && baseline) ? Math.min(1, Math.max(0, hrs.actual/baseline)) : null;
       return `<tr>
         <td class="left">${name}</td>
         <td>
@@ -2166,17 +2197,22 @@ function renderPersonnelPanel(){
           </select>
         </td>
         <td>${isPT ? `<input type="number" min="0" step="0.5" style="width:80px;" value="${hrs.actual ?? ""}" placeholder="時數" onchange="setHours('${period}','${name}','actual', this.value)">` : "—"}</td>
-        <td>${isPT ? `<input type="number" min="0" step="0.5" style="width:80px;" value="${hrs.baseline ?? ""}" placeholder="基準" onchange="setHours('${period}','${name}','baseline', this.value)">` : "—"}</td>
         <td>${isPT ? (ratio != null ? (ratio*100).toFixed(0)+"%" : "—") : "100%"}</td>
       </tr>`;
     }).join("");
-    return `<h4 style="margin:14px 0 6px;">${deptName}</h4><table><tr><th class="left">姓名</th><th>雇用型態</th><th>${period} 實際時數</th><th>${period} 基準時數</th><th>比例</th></tr>${rows}</table>`;
+    return `<h4 style="margin:14px 0 6px;">${deptName}</h4><table><tr><th class="left">姓名</th><th>雇用型態</th><th>${period} 實際時數</th><th>比例</th></tr>${rows}</table>`;
   };
+  const gb = getGlobalBaseline();
+  const baselineHtml = `<div class="row" style="margin-bottom:6px;"><div class="field">
+      <label>基準時數（正職滿班工時，全部兼職共用，只要填一次）</label>
+      <input type="number" min="0" step="0.5" style="width:120px;" value="${gb ?? ""}" placeholder="例如 176" onchange="setGlobalBaseline(this.value)">
+      ${gb ? "" : '<span class="status" style="color:#b23b3b;">尚未填寫，兼職加給會顯示「缺工時資料」</span>'}
+    </div></div>`;
   const outdoor = STAFF.filter(name => staffDept(name) === "外場");
   const indoor = STAFF.filter(name => staffDept(name) === "內場");
   document.getElementById("personnel-table").innerHTML =
-    renderGroup("外場", outdoor) + renderGroup("內場", indoor) +
-    `<p class="helptext">基準時數＝這個月正職滿班的工時，可依每月天數不同自行調整；兼職加給 = 崗位加給金額 × (實際時數 ÷ 基準時數)，最高以100%為限，工時未填則暫不計算金額。</p>`;
+    baselineHtml + renderGroup("外場", outdoor) + renderGroup("內場", indoor) +
+    `<p class="helptext">基準時數＝正職滿班的工時，固定不變，上面統一填一次，之後每個月只要填各兼職夥伴的實際時數；（以前月份若已經替某位夥伴單獨填過基準時數，那個月份仍以當時填的為準，不受影響。）兼職加給 = 崗位加給金額 × (實際時數 ÷ 基準時數)，最高以100%為限，工時未填則暫不計算金額。</p>`;
 }
 
 // 這個月如果已經公布過，夥伴那邊看到的是「快照」不是即時資料，
@@ -2338,8 +2374,12 @@ function buildItemFields(container, prefix){
       </div>
       <div class="item-standard">標準：${item.standard}</div>
       <div class="score-row">
-        <input type="range" min="1" max="10" step="0.1" value="5" id="${prefix}-${item.key}" oninput="document.getElementById('${prefix}-${item.key}-val').textContent=this.value">
-        <span class="score-val" id="${prefix}-${item.key}-val">5</span>
+        <input type="range" min="1" max="10" step="0.1" value="5" id="${prefix}-${item.key}" oninput="onScoreSlider('${prefix}','${item.key}')">
+        <div class="score-stepper">
+          <button type="button" class="ghost step-btn" onclick="stepScore('${prefix}','${item.key}',-0.1)" aria-label="減0.1分">−0.1</button>
+          <input type="number" class="score-num" min="1" max="10" step="0.1" value="5" inputmode="decimal" id="${prefix}-${item.key}-val" oninput="onScoreNumInput('${prefix}','${item.key}')" onblur="setScoreField('${prefix}','${item.key}', this.value)">
+          <button type="button" class="ghost step-btn" onclick="stepScore('${prefix}','${item.key}',0.1)" aria-label="加0.1分">+0.1</button>
+        </div>
       </div>
       <details>
         <summary>查看評分標準細節</summary>
@@ -2354,11 +2394,54 @@ function readItemFields(prefix){
   const out = {};
   ITEMS.forEach(item=>{
     const el = document.getElementById(`${prefix}-${item.key}`);
-    // 四捨五入到小數點後1位，避免滑桿在0.1級距下偶爾出現浮點數誤差（例如5.700000000000001）
-    out[item.key] = Math.round(Number(el.value) * 10) / 10;
+    const numEl = document.getElementById(`${prefix}-${item.key}-val`);
+    // 以數字框為準（可能剛打完還沒離開輸入框），不合法或空白就退回滑桿目前的值；
+    // 四捨五入到小數點後1位，避免出現浮點數誤差（例如5.700000000000001）
+    const typed = numEl ? clampScore(numEl.value) : null;
+    out[item.key] = typed != null ? typed : Math.round(Number(el.value) * 10) / 10;
   });
   return out;
 }
+
+/* ---------- 分數輸入：滑桿＋數字框＋±0.1按鈕，三者永遠連動 ---------- */
+function clampScore(v){
+  if(v === "" || v == null) return null;
+  const n = Number(v);
+  if(isNaN(n)) return null;
+  return Math.min(10, Math.max(1, Math.round(n * 10) / 10));
+}
+// 一次設定某一項的分數（滑桿、數字框同步更新）；不合法的值退回預設 5 分。
+function setScoreField(prefix, key, v){
+  const n = clampScore(v);
+  const val = n != null ? n : 5;
+  document.getElementById(`${prefix}-${key}`).value = val;
+  document.getElementById(`${prefix}-${key}-val`).value = val;
+}
+function onScoreSlider(prefix, key){
+  document.getElementById(`${prefix}-${key}-val`).value = document.getElementById(`${prefix}-${key}`).value;
+  markFormDirty(prefix);
+}
+// 打字的當下只在數字合法時同步滑桿，不去改動輸入框裡的內容，避免打到一半被改掉（例如要打 8.5 時先打了 8）。
+function onScoreNumInput(prefix, key){
+  const n = clampScore(document.getElementById(`${prefix}-${key}-val`).value);
+  if(n != null) document.getElementById(`${prefix}-${key}`).value = n;
+  markFormDirty(prefix);
+}
+function stepScore(prefix, key, delta){
+  const typed = clampScore(document.getElementById(`${prefix}-${key}-val`).value);
+  const cur = typed != null ? typed : Number(document.getElementById(`${prefix}-${key}`).value);
+  setScoreField(prefix, key, Math.round((cur + delta) * 10) / 10);
+  markFormDirty(prefix);
+}
+
+/* ---------- 防止填到一半被背景同步重置 ----------
+   背景定時同步（每10分鐘、或剛好有人更新設定）會重新整理表單，原本會把「這位夥伴還沒存過」的表單
+   重設回預設 5 分、清空備註，剛好打到一半的備註就整個不見。現在只要表單有被動過（分數或備註），
+   而且還在同一個「期間／崗位／被考核人」，背景重新整理就不會去碰它；
+   只有主動換人、換崗位、換月份、或儲存之後才會重新載入。 */
+const formDirty = {ex:false, sf:false};
+const formLoadedKey = {ex:"", sf:""};
+function markFormDirty(prefix){ formDirty[prefix] = true; }
 
 /* ========== 初始化下拉選單 ========== */
 function fillSelect(el, arr){
@@ -2422,20 +2505,22 @@ function loadExistingExaminerScoreIntoForm(){
   if(!exStaffValue || !currentUser){ return; }
   const period = document.getElementById("ex-period").value;
   const position = document.getElementById("ex-position").value;
+  const key = period + "|" + position + "|" + exStaffValue;
+  if(formDirty.ex && formLoadedKey.ex === key) return; // 同一位還在填寫中，背景重新整理不要蓋掉
   const data = loadData();
   const record = data[recordKey(period, position, exStaffValue)];
   const e = record && record.examiners ? record.examiners[currentUser] : null;
   if(e){
     ITEMS.forEach(item=>{
-      const el = document.getElementById(`ex-${item.key}`);
       const v = (e[item.key] != null && e[item.key] !== "") ? e[item.key] : 5;
-      el.value = v;
-      document.getElementById(`ex-${item.key}-val`).textContent = v;
+      setScoreField("ex", item.key, v);
     });
     document.getElementById("ex-note").value = e.note || "";
   } else {
     resetExaminerFields();
   }
+  formLoadedKey.ex = key;
+  formDirty.ex = false;
 }
 
 function setBlockMsg(id, type, text){
@@ -2474,7 +2559,9 @@ function renderSfPositionOptions(){
 }
 
 function visibleExaminerPositions(period){
-  if(isAdmin() || !currentUser) return POSITIONS.slice();
+  // 管理員（NN）自己也是考官：一樣只列出「自己所屬／兼跨的部門」裡，還沒公布、或已公布且自己當選的崗位，
+  // 不再一律顯示全部崗位——反正不是當選考官的崗位按下儲存也會被擋下來，列出來只會造成混淆。
+  if(!currentUser) return POSITIONS.slice();
   return POSITIONS.filter(position=>{
     if(!staffInDept(currentUser, positionDept(position))) return false;
     const quarter = quarterForExamining(period, position);
@@ -2525,7 +2612,7 @@ function renderExPositionOptions(){
   const noDutyMsg = document.getElementById("ex-no-duty-msg");
   const positions = visibleExaminerPositions(period);
 
-  if(currentUser && !isAdmin() && positions.length === 0){
+  if(currentUser && positions.length === 0){
     if(formCard) formCard.style.display = "none";
     if(noDutyMsg) noDutyMsg.style.display = "block";
     return;
@@ -2629,12 +2716,10 @@ function saveExaminer(){
 
 // 只重設畫面上的分數滑桿與備註欄，不動已選的被考核人、不影響已存的資料。
 function resetExaminerFields(){
-  ITEMS.forEach(item=>{
-    const el = document.getElementById(`ex-${item.key}`);
-    el.value = 5;
-    document.getElementById(`ex-${item.key}-val`).textContent = "5";
-  });
+  ITEMS.forEach(item=> setScoreField("ex", item.key, 5));
   document.getElementById("ex-note").value = "";
+  formDirty.ex = false;
+  formLoadedKey.ex = "";
 }
 
 // 清空表單：重設分數滑桿、備註、已選的被考核人，不會動到已經儲存的資料。
@@ -2929,12 +3014,10 @@ function checkSelfEligibility(){
 
 // 只重設畫面上的分數滑桿與備註欄，不動已選的考核期間/崗位、不影響已存的資料。
 function resetSelfFields(){
-  ITEMS.forEach(item=>{
-    const el = document.getElementById(`sf-${item.key}`);
-    el.value = 5;
-    document.getElementById(`sf-${item.key}-val`).textContent = "5";
-  });
+  ITEMS.forEach(item=> setScoreField("sf", item.key, 5));
   document.getElementById("sf-note").value = "";
+  formDirty.sf = false;
+  formLoadedKey.sf = "";
 }
 
 // 選到的崗位，如果這個月已經送出過自評，直接把上次存的分數跟備註帶進表單，方便回頭檢視或修改，
@@ -2944,20 +3027,22 @@ function loadExistingSelfScoreIntoForm(){
   const period = document.getElementById("sf-period").value;
   const position = document.getElementById("sf-position").value;
   if(!period || !position) return;
+  const key = period + "|" + position;
+  if(formDirty.sf && formLoadedKey.sf === key) return; // 還在填寫中，背景重新整理不要蓋掉
   const data = loadData();
   const record = data[recordKey(period, position, currentUser)];
   const s = record && record.self;
   if(s){
     ITEMS.forEach(item=>{
-      const el = document.getElementById(`sf-${item.key}`);
       const v = (s[item.key] != null && s[item.key] !== "") ? s[item.key] : 5;
-      el.value = v;
-      document.getElementById(`sf-${item.key}-val`).textContent = v;
+      setScoreField("sf", item.key, v);
     });
     document.getElementById("sf-note").value = s.note || "";
   } else {
     resetSelfFields();
   }
+  formLoadedKey.sf = key;
+  formDirty.sf = false;
 }
 
 /* ========== 考官選舉：資料存取 ========== */
@@ -4056,7 +4141,16 @@ function clearPeriod(){
 /* ========== 總覽 ========== */
 function populatePeriodOptions(){
   const data = loadData();
-  const periods = Array.from(new Set(Object.values(data).map(r=>r.period))).sort().reverse();
+  const periodSet = new Set(Object.values(data).map(r=>r.period));
+  // 夥伴自己的裝置只有自己填過的月份，看不到考官填的資料，所以月份清單要把「管理員已公布的月份」
+  // （跟著同步網址一起下載的結果快照）也加進來，不然夥伴只看得到自己有填自評的那幾個月，查不到歷月分數。
+  if(!isAdmin()){
+    const snap = loadPublishedScoreResults();
+    Object.keys(snap).forEach(p=>{
+      if(isScorePublished(p)) periodSet.add(p);
+    });
+  }
+  const periods = Array.from(periodSet).sort().reverse();
   const sel = document.getElementById("ov-period");
   const cur = sel.value || currentMonth();
   if(periods.length===0) periods.push(currentMonth());
